@@ -61,6 +61,7 @@ select.chip{appearance:none;-webkit-appearance:none;max-width:60vw}
 .price{font-weight:700;font-size:15px}
 .price.ch{color:var(--warn)}
 .stock{display:inline-block;margin-top:3px;font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;background:var(--field);color:var(--muted)}
+.stock.neg{background:color-mix(in srgb,#e5484d 20%,transparent);color:#e5484d}
 .stock.on{background:color-mix(in srgb,var(--ok) 20%,transparent);color:var(--ok)}
 .empty{padding:40px 20px;text-align:center;color:var(--muted)}
 nav{position:fixed;left:0;right:0;bottom:0;z-index:6;display:flex;justify-content:center;padding:0 16px calc(12px + env(safe-area-inset-bottom,0px))}
@@ -172,7 +173,7 @@ nav button[aria-current="page"]{background:var(--field);color:var(--accent)}
   </div>
   <div class="card glass"><h2>Google Drive</h2><p id="conn-msg">Conectar con Google</p>
     <input class="fld" id="my-name" placeholder="Tu nombre en el registro" autocomplete="name" autocapitalize="words" style="margin-bottom:10px">
-    <button class="bigbtn sec" id="b-conn">Conectar con Google</button><button class="bigbtn sec" id="b-sync">Sincronizar ahora</button><button class="bigbtn sec" id="b-reload">Actualizar catálogo desde Drive</button><button class="bigbtn sec" id="b-chg">Cambiar Client ID</button><p class="count" style="margin:12px 0 0;text-align:center">Versión 11</p></div>
+    <button class="bigbtn sec" id="b-conn">Conectar con Google</button><button class="bigbtn sec" id="b-sync">Sincronizar ahora</button><button class="bigbtn sec" id="b-reload">Actualizar catálogo desde Drive</button><button class="bigbtn sec" id="b-chg">Cambiar Client ID</button><p class="count" style="margin:12px 0 0;text-align:center">Versión 12</p></div>
   </section>
 
 <nav><div class="bar glass">
@@ -196,6 +197,7 @@ nav button[aria-current="page"]{background:var(--field);color:var(--accent)}
   </div>
   <div class="lbl" id="e-slbl" style="margin-top:14px">Stock real contado</div>
   <div class="step"><button id="e-m" aria-label="Menos">−</button><input class="fld" id="e-s" inputmode="decimal" aria-label="Stock"><button id="e-p" aria-label="Más">+</button></div>
+  <div class="count" id="e-mov" style="margin:8px 2px 0"></div>
   <div class="row2">
     <div><div class="lbl">PVP con IVA</div><input class="fld" id="e-pr" inputmode="decimal"></div>
     <div><div class="lbl">Posición</div><input class="fld" id="e-pos" placeholder="Pasillo 3, estante B" autocapitalize="sentences"></div>
@@ -235,8 +237,8 @@ const FOLDER_ID='11p-w_u_Ux4aYX1vNdYzXXUnlwYFuBeT9', FOLDER_NAME='Claude App de 
 
 /* ---------- almacenamiento local (IndexedDB): fuente de verdad en el teléfono ---------- */
 let idb;
-const idbOpen=()=>new Promise((res,rej)=>{const r=indexedDB.open('victorjr-drive',2);
-  r.onupgradeneeded=()=>['kv','ov','ph','log'].forEach(n=>r.result.objectStoreNames.contains(n)||r.result.createObjectStore(n));r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+const idbOpen=()=>new Promise((res,rej)=>{const r=indexedDB.open('victorjr-drive',3);
+  r.onupgradeneeded=()=>['kv','ov','ph','log','mov'].forEach(n=>r.result.objectStoreNames.contains(n)||r.result.createObjectStore(n));r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
 const req=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
 const st=(n,m)=>idb.transaction(n,m).objectStore(n);
 const kvGet=k=>req(st('kv').get(k)), kvSet=(k,v)=>req(st('kv','readwrite').put(v,k));
@@ -247,10 +249,11 @@ const ovAll=()=>new Promise(res=>{const o=[];const c=st('ov').openCursor();c.ons
 /* ---------- modelo ---------- */
 // fila de catálogo: [codigo, descripcion, precio, iva, categoria, stockMin, costo, idAppConto, idNuevo]
 let catalog=[], items=[], byId=new Map(), view=[], shown=0, filt='all', cat='', cur=null, draft=null, newMode=false, busy=false;
+const movs=new Map(),movBy=new Map();   // ventas de la PC: id -> {id,t,code,xid,q}; itemId -> [{t,d}]
 const logs=new Map(),dirtyDays=new Set(),LOGDAYS=4;let meName=LS('meName')||'';
 const ov=new Map();      // id -> {t, s?, p?, pos?, ph?, pf?, del?}   s presente = contado; del = borrado
 const mk=r=>({row:r,code:String(r[0]),desc:r[1],price:+r[2]||0,iva:r[3],cat:r[4]||'',min:r[5],cost:r[6],xid:r[8]?'':r[7],isNew:!!r[8],id:r[8]||String(r[7]),st:+r[9]||0,n:norm(r[0]+' '+r[1])});
-function loadItems(){items=catalog.map(mk);byId=new Map(items.map(i=>[i.id,i]));items.forEach(i=>{i.pn=pnOf(live(i.id))})}
+function loadItems(){items=catalog.map(mk);byId=new Map(items.map(i=>[i.id,i]));items.forEach(i=>{i.pn=pnOf(live(i.id))});indexMovs()}
 const pnOf=o=>o&&!o.del?norm((o.pos||'')+' '+(o.bc||'')):'';
 const bkey=c=>String(c==null?'':c).trim().toUpperCase().replace(/^0+(?=\d)/,'');
 const isBc=c=>/^\d{8,14}$/.test(String(c).trim());
@@ -330,6 +333,7 @@ async function sync(){
     for(const f of dels)await g(`${API}/${f}`,{method:'DELETE'}).catch(()=>{});
     if(dels.length)await kvSet('del',[]);
     if(push)await (async()=>{const m=Object.fromEntries(ov);fo?await updateFile(fo.id,jblob(m),'application/json'):await createFile('ov.json',folder,jblob(m),'application/json')})();
+    try{await syncMov(folder)}catch(e){if(e&&e.code==='auth')throw e}
     try{await syncLog(folder)}catch(e){if(e&&e.code==='auth')throw e}
     if(!meName&&!nameHint){nameHint=true;toast('Escribe tu nombre en Resumen para que aparezca en el registro')}
     await kvSet('dirty',0);setStatus('ok');renderAll();
@@ -342,6 +346,38 @@ const STXT={off:'Conectar con Google',sync:'Sincronizando…',ok:'Guardado en Dr
 function setStatus(s){const p=$('pill');p.textContent=(s==='ok'?'☁︎ ':s==='off'||s==='err'?'⚠︎ ':'')+STXT[s];p.dataset.s=s;if($('conn-msg'))$('conn-msg').textContent=STXT[s]}
 $('pill').onclick=async()=>{const s=$('pill').dataset.s;if(s==='off'||s==='err'){if(await connect(false))sync();else toast('No se pudo conectar con Google')}else sync()};
 
+/* ---------- ventas de la PC (movimientos): stock = conteo (o inicial) menos lo vendido después del conteo ---------- */
+const movPut=(k,m)=>{try{req(st('mov','readwrite').put(m,k)).catch(()=>{})}catch(_){}};
+function indexMovs(){
+  movBy.clear();const byCode=new Map(),byX=new Map();
+  items.forEach(i=>{byCode.set(String(i.code).trim().toUpperCase(),i.id);if(i.xid!=='')byX.set(String(i.xid),i.id)});
+  for(const m of movs.values()){
+    const id=(m.code!=null&&byCode.get(String(m.code).trim().toUpperCase()))||(m.xid!=null&&byX.get(String(m.xid)));
+    if(id)(movBy.get(id)||movBy.set(id,[]).get(id)).push({t:m.t,d:-m.q});
+  }
+}
+function eff(i){
+  const o=live(i.id),c=!!o&&o.s!=null,ct=c?(o.ct||0):0;let d=0;
+  for(const m of movBy.get(i.id)||[])if(m.t>ct)d+=m.d;
+  return Math.round(((c?o.s:i.st)+d)*100)/100;
+}
+async function listAll(query){
+  let out=[],pg='';
+  do{const j=await (await g(`${API}?q=${q(query)}&fields=nextPageToken,files(id,name,modifiedTime)&pageSize=200${pg?'&pageToken='+pg:''}`)).json();out=out.concat(j.files||[]);pg=j.nextPageToken||''}while(pg);
+  return out;
+}
+async function syncMov(folder){
+  const since=(await kvGet('movSince'))||'';let max=since,ch=false;
+  const fl=await listAll(`'${folder}' in parents and trashed=false and name contains 'mov-'${since?` and modifiedTime > '${since}'`:''}`);
+  for(const f of fl.filter(f=>/^mov-.*\.json$/.test(f.name))){
+    let arr;try{arr=await getJson(f.id)}catch(e){if(e&&e.code==='auth')throw e;continue}
+    if(Array.isArray(arr))for(const m of arr)if(m&&m.id&&!movs.has(m.id)&&isFinite(m.t)&&isFinite(m.q)){movs.set(m.id,m);movPut(m.id,m);ch=true}
+    if(f.modifiedTime>max)max=f.modifiedTime;
+  }
+  if(max!==since)await kvSet('movSince',max);
+  if(ch)indexMovs();
+}
+
 /* ---------- registro de ediciones (se comparte por Drive, un archivo por día) ---------- */
 const dayOf=t=>new Date(t).toLocaleDateString('en-CA');
 const logPut=(k,e)=>{try{req(st('log','readwrite').put(e,k)).catch(()=>{})}catch(_){}};
@@ -349,11 +385,11 @@ function logAdd(id,a,d,n){
   const t=Date.now(),e={t,u:meName,id,a,d,n};logs.set(t+'|'+id,e);logPut(t+'|'+id,e);
   dirtyDays.add(dayOf(t));kvSet('logdirty',[...dirtyDays]).catch(()=>{});markDirty();
 }
-function logEdit(it,old,v,isNew){
+function logEdit(it,old,v,isNew,before){
   const was=!!old&&old.s!=null,c=[];
   if(isNew)c.push('Producto nuevo · stock '+v.s);
   else{
-    if(!was)c.push('Contó '+v.s+(v.s!==it.st?' (antes '+it.st+')':''));else if(v.s!==old.s)c.push('Stock '+old.s+' → '+v.s);
+    if(!was)c.push('Contó '+v.s+(v.s!==before?' (antes '+before+')':''));else if(v.s!==before)c.push('Stock '+before+' → '+v.s);
     const op=old&&old.p!=null?old.p:it.price,np=v.p!=null?v.p:it.price;if(Math.abs(op-np)>=0.005)c.push('Precio '+money(op)+' → '+money(np));
     if(((old&&old.pos)||'')!==(v.pos||''))c.push('Posición '+((old&&old.pos)||'—')+' → '+(v.pos||'—'));
     if(((old&&old.bc)||'')!==(v.bc||''))c.push('Código de barras '+(v.bc||'quitado'));
@@ -429,11 +465,11 @@ function apply(){
   if($('cat').options.length!==cs.length+1){$('cat').length=1;$('cats').innerHTML='';cs.forEach(c=>{$('cat').add(new Option(c,c));$('cats').appendChild(new Option(c))});$('cat').value=cat}
 }
 function rowHtml(i){
-  const o=live(i.id),p=o&&o.p!=null?o.p:i.price,c=counted(i);
+  const o=live(i.id),p=o&&o.p!=null?o.p:i.price,c=counted(i),e=eff(i);
   const sub=[i.code,o&&o.pos?'📍 '+o.pos:'',i.isNew?'Nuevo':''].filter(Boolean).map(esc).join(' · ');
   return `<button class="item" data-id="${esc(i.id)}"><div class="th" ${o&&o.ph?'data-k="1"':''}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg></div>
   <div class="mid"><div class="name">${esc(i.desc)}</div><div class="sub">${sub}</div></div>
-  <div class="end"><div class="price ${o&&o.p!=null?'ch':''}">${money(p)}</div><span class="stock ${c?'on':''}">${c?o.s:i.st}</span></div></button>`;
+  <div class="end"><div class="price ${o&&o.p!=null?'ch':''}">${money(p)}</div><span class="stock ${e<0?'neg':c?'on':''}">${e}</span></div></button>`;
 }
 function more(){if(shown>=view.length)return;$('list').insertAdjacentHTML('beforeend',view.slice(shown,shown+PAGE).map(rowHtml).join(''));shown+=PAGE;hydrate()}
 new IntersectionObserver(e=>{if(e[0].isIntersecting)more()},{rootMargin:'600px'}).observe($('more'));
@@ -502,7 +538,8 @@ async function openSheet(i,scanned){
   draft={old:o.ph?{ph:o.ph,pf:o.pf}:null,cur:o.ph?{ph:o.ph,pf:o.pf}:null};
   $('e-newf').hidden=!newMode;$('e-del').hidden=!(i&&i.isNew);$('e-del').textContent='Eliminar producto nuevo';
   $('e-name').textContent=i?i.desc:'Producto nuevo';$('e-code').textContent=i?i.code+(i.cat?' · '+i.cat:''):'';
-  $('e-s').value=o.s!=null?o.s:(i?i.st:0);$('e-pr').value=(o.p!=null?o.p:i?i.price:0).toFixed(2);$('e-pos').value=o.pos||'';
+  $('e-s').value=i?eff(i):0;
+  {const ct=o.s!=null?(o.ct||0):0,vend=i?(movBy.get(i.id)||[]).filter(m=>m.t>ct).reduce((a,m)=>a-m.d,0):0;$('e-mov').textContent=vend?'Vendido en caja desde el último conteo: '+vend:''}$('e-pr').value=(o.p!=null?o.p:i?i.price:0).toFixed(2);$('e-pos').value=o.pos||'';
   ['n-desc','n-code','n-cat'].forEach(k=>$(k).value='');$('n-iva').selectedIndex=0;
   $('e-bc').value=pendingBc&&i?pendingBc:(i?bcOf(i):'');if(pendingBc&&i){pendingBc=null;$('assign').hidden=true}
   setThumb(null);show();
@@ -536,14 +573,14 @@ $('e-save').onclick=async()=>{
     catalog.push(row);it=mk(row);items.push(it);byId.set(it.id,it);
     await kvSet('catalog',catalog);await kvSet('catDirty',1);
   }
-  const v={s};if(Math.abs(p-it.price)>=0.005)v.p=Math.round(p*100)/100;
+  const v={s,ct:Date.now()};if(Math.abs(p-it.price)>=0.005)v.p=Math.round(p*100)/100;
   const pos=$('e-pos').value.trim();if(pos)v.pos=pos;
   if(bc&&bkey(bc)!==bkey(isBc(it.code)?it.code:''))v.bc=bc;
   const d=draft.cur;
   if(d&&d.blob){v.ph=it.id+'-'+Date.now();try{await phPut(v.ph,d.blob)}catch(_){toast('No se pudo guardar la foto');delete v.ph}}
   else if(d){v.ph=d.ph;if(d.pf)v.pf=d.pf}
   if(draft.old&&draft.old.pf&&(!v.ph||v.pf!==draft.old.pf)){const ds=(await kvGet('del'))||[];ds.push(draft.old.pf);await kvSet('del',ds)}
-  const old=live(it.id);put(it.id,v);logEdit(it,old,v,newMode);closeSheet();
+  const old=live(it.id),before=eff(it);put(it.id,v);logEdit(it,old,v,newMode,before);closeSheet();
   if(newMode){apply();toast('Producto agregado')}else{refreshRow(it.id);toast('Guardado')}
   if(fromScan){fromScan=false;openScan('search')}
 };
@@ -560,7 +597,7 @@ $('e-del').onclick=async()=>{
 function tab(n){['inv','log','exp'].forEach(k=>{$('p-'+k).hidden=k!==n;$('t-'+k).toggleAttribute('aria-current',k===n)});
   if(n==='exp')stats();if(n==='log')renderLog();scrollTo(0,0)}
 $('t-inv').onclick=()=>tab('inv');$('t-log').onclick=()=>tab('log');$('t-exp').onclick=()=>tab('exp');
-function stats(){$('my-name').value=meName;let v=0,pc=0,c=0;ov.forEach((o,id)=>{const i=byId.get(id);if(!i||o.del)return;if(o.p!=null)pc++;if(o.s!=null){c++;v+=o.s*(o.p!=null?o.p:i.price)}});
+function stats(){$('my-name').value=meName;let v=0,pc=0,c=0;ov.forEach((o,id)=>{const i=byId.get(id);if(!i||o.del)return;if(o.p!=null)pc++;if(o.s!=null){c++;v+=eff(i)*(o.p!=null?o.p:i.price)}});
   $('s-done').textContent=c.toLocaleString('es');$('s-left').textContent=(items.length-c).toLocaleString('es');
   $('s-price').textContent=pc;$('s-val').textContent=money(v)}
 $('b-reset').onclick=()=>{
@@ -568,7 +605,7 @@ $('b-reset').onclick=()=>{
   if(b.dataset.arm!=='1'){b.dataset.arm='1';b.textContent='Toca otra vez para poner todo en 0';setTimeout(()=>{b.dataset.arm='';b.textContent='Reiniciar conteo'},4000);return}
   b.dataset.arm='';b.textContent='Reiniciar conteo';
   const nc=[...ov].filter(([,o])=>!o.del&&o.s!=null).length;if(nc)logAdd('*','reset','Conteo reiniciado: '+nc+' productos','Todos los productos');
-  [...ov].forEach(([id,o])=>{if(o.del||o.s==null)return;const {s,t,...rest}=o;(rest.p!=null||rest.pos||rest.ph)?put(id,rest):unput(id)});
+  [...ov].forEach(([id,o])=>{if(o.del||o.s==null)return;const {s,t,ct,...rest}=o;(rest.p!=null||rest.pos||rest.ph)?put(id,rest):unput(id)});
   apply();stats();toast('Conteo reiniciado');
 };
 $('b-conn').onclick=async()=>{if(await connect(false))sync();else toast('No se pudo conectar con Google')};
@@ -579,7 +616,7 @@ $('b-reload').onclick=()=>{if(!tok())return toast('Conecta Google primero');load
 /* ---------- exportar (varios formatos) ---------- */
 const HEAD=['Código','Descripción','Precio final (con IVA)','IVA','Categoría','Stock','Stock mínimo','Costo','ID AppConto','Posición','Contado','Código de barras'];
 const KEYS=['codigo','descripcion','precio_final_con_iva','iva','categoria','stock','stock_minimo','costo','id_appconto','posicion','contado','codigo_barras'];
-const exRows=()=>items.map(i=>{const o=live(i.id),c=counted(i);return[i.code,i.desc,o&&o.p!=null?o.p:i.price,i.iva,i.cat,c?o.s:i.st,i.min,i.cost,i.xid,o&&o.pos||'',c?'Sí':'No',bcOf(i)]});
+const exRows=()=>items.map(i=>{const o=live(i.id),c=counted(i);return[i.code,i.desc,o&&o.p!=null?o.p:i.price,i.iva,i.cat,eff(i),i.min,i.cost,i.xid,o&&o.pos||'',c?'Sí':'No',bcOf(i)]});
 const csvCell=v=>{if(v==null)return'';const t=String(v);return /[",\r\n]/.test(t)?'"'+t.replace(/"/g,'""')+'"':t};
 const sqlVal=(v,k)=>{if(v===''||v==null)return'NULL';if(k==='contado')return v==='Sí'?1:0;return typeof v==='number'?String(v):"'"+String(v).replace(/'/g,"''")+"'"};
 const FMT={
@@ -652,10 +689,12 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)closeScan()
     for(const [id,v] of await ovAll())ov.set(id,v);
     await new Promise(res=>{const c=st('log').openCursor();c.onsuccess=()=>{const k=c.result;if(k){logs.set(k.key,k.value);k.continue()}else res()};c.onerror=()=>res()});
     ((await kvGet('logdirty'))||[]).forEach(d=>dirtyDays.add(d));
+    await new Promise(res=>{const c=st('mov').openCursor();c.onsuccess=()=>{const k=c.result;if(k){movs.set(k.key,k.value);k.continue()}else res()};c.onerror=()=>res()});
     navigator.storage&&navigator.storage.persist&&navigator.storage.persist();
   }catch(_){toast('Este navegador no permite guardar en el teléfono')}
   loadItems();apply();initGoogle();
   if(tok())sync();
+  setInterval(()=>{if(!document.hidden&&tok()&&!syncing)sync()},60000);
   addEventListener('online',()=>{if(tok()&&!syncing)sync()});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&tok()&&!syncing)sync()});
   if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
